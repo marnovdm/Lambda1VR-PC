@@ -12,6 +12,9 @@
   (start_reload/reload/pump move it about 12 units away and back). Its mesh is emptied, so the reload shows no shell
   either: the renderer walks the mesh's triangle commands until a 0 count (the
   numtris field is only statistics), so the first command becomes that 0 and numtris 0.
+- Opposing Force's Spore Launcher (v_spore_launcher.mdl) has the same loose part: the spore the hand carries into the
+  gun on reload (body part spore_reference, bone Sphere01) hangs below it. Its mesh shares the gun's texture, so the
+  rule names the studio model too.
 - Opposing Force's Shock Roach (a custom kitbash, v_shock.mdl) has a small loose plate (6 triangles) floating below
   the front of the gun. It shares its mesh with the barrel, so only its triangle commands are dropped: the mesh's
   command stream is rewritten without them (shorter, so it fits in place) and numtris lowered.
@@ -48,9 +51,10 @@ RULES = {
         "reload1_2": (["weapons/SAW_reload2_new.wav"], [(0, "weapons/saw_reload2.wav")]),
     },
 }
-# (games, model) -> [(texture of the mesh to hide, its triangle count)]
+# (games, model) -> [(texture of the mesh to hide, its triangle count[, studio model it is in])]
 HIDE = {
     (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): [("SHELL.bmp", 84)],
+    (("gearbox",), "v_spore_launcher.mdl"): [("spore_launcher.BMP", 48, "spore_reference")],
 }
 # (games, model) -> [(studio model name, texture, vertex count, vertex centre in bone space, mesh triangles before)]
 # A piece = triangle commands sharing vertices; it is found by its vertices' count and centre.
@@ -80,11 +84,14 @@ def hide_meshes(data, meshes):
     textures = [data[texindex + 80 * i: texindex + 80 * i + 64].split(b"\0")[0].decode() for i in range(numtex)]
     numbodyparts, bodypartindex = struct.unpack_from("<2i", data, 204)
     hidden, problems = [], []
-    for texture, tris in meshes:
+    for texture, tris, *only in meshes:
         found = False
         for b in range(numbodyparts):
             nummodels, _, modelindex = struct.unpack_from("<3i", data, bodypartindex + 76 * b + 64)
             for m in range(nummodels):
+                name = data[modelindex + 112 * m: modelindex + 112 * m + 64].split(b"\0")[0].decode()
+                if only and name != only[0]:
+                    continue
                 nummesh, meshindex = struct.unpack_from("<2i", data, modelindex + 112 * m + 72)
                 for k in range(nummesh):
                     o = meshindex + 20 * k
