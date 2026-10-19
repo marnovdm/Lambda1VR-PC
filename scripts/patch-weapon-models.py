@@ -7,6 +7,10 @@
 - Opposing Force's Desert Eagle, M40A1 and M249 animations play sounds that exist nowhere (de_*.wav, scout_*.wav,
   SAW_*_new.wav, from the models' original mod). They get the stock Opposing Force sounds, at the stock frames.
   The game code plays these animations by index, so a Lambda sequence stands in for the stock one at the same index.
+- Draw sounds: stock Half-Life / Opposing Force draw their weapons silently (Shock Roach aside). Lambda1VR's models
+  give some a draw sound, but six point at files that exist nowhere (Desert Eagle draw_medium/de_slidepull, shotgun
+  m3_pump, M249 SAW_bolt, egon/gauss_draw, a broken Displacer path). In VR a weapon coming to hand silently feels
+  off, so the silent and broken ones get an existing game sound at frame 1 of their draw sequence.
 - The shotgun (Counter-Strike's M3, v_shotgun.mdl) has a loose shell mesh on the M3_SHELL bone that the hand carried
   into the loading port in CS. Without the CS hands, its parked position between reloads hangs visibly below the grip
   (start_reload/reload/pump move it about 12 units away and back). Its mesh is emptied, so the reload shows no shell
@@ -32,11 +36,32 @@ SCOUT_OLD = ["weapons/scout_clipout.wav", "weapons/scout_clipin.wav", "weapons/s
 RULES = {
     (("valve", "bshift", "gearbox"), "v_357.mdl"): {
         "reload": ([], [(70, "weapons/357_reload1.wav")]),
+        "draw": ([], [(1, "weapons/357_cock1.wav")]),
     },
+    (("valve", "bshift", "gearbox"), "v_9mmhandgun.mdl"): {"deploy": ([], [(1, "items/gunpickup2.wav")])},
+    (("valve", "bshift", "gearbox"), "v_crossbow.mdl"): {
+        "draw1": ([], [(1, "items/gunpickup2.wav")]),
+        "draw2": ([], [(1, "items/gunpickup2.wav")]),
+    },
+    (("valve", "bshift", "gearbox"), "v_rpg.mdl"): {
+        "draw": ([], [(1, "items/gunpickup2.wav")]),
+        "draw5": ([], [(1, "items/gunpickup2.wav")]),
+    },
+    (("valve", "bshift", "gearbox"), "v_egon.mdl"): {"draw": (["weapons/egon_draw.wav"], [(1, "items/gunpickup2.wav")])},
+    (("valve", "bshift", "gearbox"), "v_gauss.mdl"): {"draw": (["weapons/gauss_draw.wav"], [(1, "items/gunpickup2.wav")])},
+    (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): {"draw": (["weapons\\m3_pump.wav"], [(1, "weapons/scock1.wav")])},
+    (("gearbox",), "v_displacer.mdl"): {
+        "draw": (["../materials/sound/weapons/displancer/draw.wav"], [(1, "weapons/alienweap_draw.wav")]),
+    },
+    (("gearbox",), "v_spore_launcher.mdl"): {"draw1": ([], [(1, "weapons/alienweap_draw.wav")])},
+    (("gearbox",), "v_knife.mdl"): {"draw": ([], [(1, "weapons/cbar_draw.wav")])},
+    (("gearbox",), "v_pipe_wrench.mdl"): {"draw": ([], [(1, "weapons/cbar_draw.wav")])},
     (("gearbox",), "v_desert_eagle.mdl"): {
         # stock: reload / reload_noshot, desert_eagle_reload.wav at frame 1
         "reload_1": (DE_OLD, [(1, "weapons/desert_eagle_reload.wav")]),
         "reload_2": (DE_OLD, [(1, "weapons/desert_eagle_reload.wav")]),
+        "draw2_1": (["weapons/draw_medium.wav", "weapons/de_slidepull.wav"], [(1, "weapons/357_cock1.wav")]),
+        "draw2_2": (["weapons/draw_medium.wav", "weapons/de_slidepull.wav"], [(1, "weapons/357_cock1.wav")]),
     },
     (("gearbox",), "v_m40a1.mdl"): {
         # empty magazine: stock reload1 (first_seq) then reload2 (second_seq); here index 5, the stock reload2, is a
@@ -44,11 +69,13 @@ RULES = {
         "reload_1": (SCOUT_OLD, [(1, "weapons/sniper_reload_first_seq.wav"), (104, "weapons/sniper_reload_second_seq.wav")]),
         # rounds left: stock reload3, first_seq only
         "reload_2": (SCOUT_OLD, [(1, "weapons/sniper_reload_first_seq.wav")]),
+        "draw": ([], [(1, "weapons/sniper_bolt1.wav")]),
     },
     (("gearbox",), "v_saw.mdl"): {
         # stock index 2 (M249_LAUNCH) saw_reload.wav at frame 1, index 3 (M249_RELOAD1) saw_reload2.wav at frame 0
         "reload1_1": (["weapons/SAW_reload_new.wav"], [(1, "weapons/saw_reload.wav")]),
         "reload1_2": (["weapons/SAW_reload2_new.wav"], [(0, "weapons/saw_reload2.wav")]),
+        "draw": (["weapons/SAW_bolt.wav"], [(1, "weapons/saw_reload2.wav")]),
     },
 }
 # (games, model) -> [(texture of the mesh to hide, its triangle count[, studio model it is in])]
