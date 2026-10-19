@@ -49,7 +49,8 @@ RULES = {
     # the model's own pump sound (Lambda1VR ships it), written with a backslash path
     (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): {"draw": (["weapons\\m3_pump.wav"], [(1, "weapons/m3_pump.wav")])},
     (("gearbox",), "v_displacer.mdl"): {
-        "draw": (["../materials/sound/weapons/displancer/draw.wav"], [(1, "weapons/alienweap_draw.wav")]),
+        # its own spin-up hum: the model is a mechanical energy gun (alienweap_draw sounded organic)
+        "draw": (["../materials/sound/weapons/displancer/draw.wav"], [(1, "weapons/displacer_spin.wav")]),
     },
     (("gearbox",), "v_spore_launcher.mdl"): {"draw1": ([], [(1, "weapons/alienweap_draw.wav")])},
     (("gearbox",), "v_knife.mdl"): {"draw": ([], [(1, "weapons/cbar_draw.wav")])},
