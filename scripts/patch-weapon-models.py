@@ -12,6 +12,9 @@
   (start_reload/reload/pump move it about 12 units away and back). Its mesh is emptied, so the reload shows no shell
   either: the renderer walks the mesh's triangle commands until a 0 count (the
   numtris field is only statistics), so the first command becomes that 0 and numtris 0.
+- Opposing Force's Shock Roach (a custom kitbash, v_shock.mdl) has a small loose plate (6 triangles) floating below
+  the front of the gun. It shares its mesh with the barrel, so only its triangle commands are dropped: the mesh's
+  command stream is rewritten without them (shorter, so it fits in place) and numtris lowered.
 
 Usage: patch-weapon-models.py [ROOT]   (default ~/Games/lambda1vr-pc; patches valve, bshift, gearbox)
 Run by install-linux-steamvr.sh on every install. Writes MODEL.orig once, then replaces the model via a new file
@@ -48,6 +51,11 @@ RULES = {
 # (games, model) -> [(texture of the mesh to hide, its triangle count)]
 HIDE = {
     (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): [("SHELL.bmp", 84)],
+}
+# (games, model) -> [(studio model name, texture, vertex count, vertex centre in bone space, mesh triangles before)]
+# A piece = triangle commands sharing vertices; it is found by its vertices' count and centre.
+DROP = {
+    (("gearbox",), "v_shock.mdl"): [("shock_ref1", "wpn_gauss.bmp", 8, (6.22, -26.80, -11.78), 1123)],
 }
 SEQ_SIZE = 176   # mstudioseqdesc_t
 EVENT_SIZE = 76  # mstudioevent_t: frame, event, type, options[64]
@@ -94,6 +102,85 @@ def hide_meshes(data, meshes):
         if not found:
             problems.append(f"no mesh with texture {texture}")
     return bytes(data), hidden, problems
+
+
+def tricmds(data, offset):
+    """[(command count, [vertex indices], raw bytes)] up to the 0 terminator."""
+    out = []
+    while True:
+        count = struct.unpack_from("<h", data, offset)[0]
+        if count == 0:
+            return out
+        size = 2 + abs(count) * 8
+        verts = [struct.unpack_from("<h", data, offset + 2 + 8 * k)[0] for k in range(abs(count))]
+        out.append((count, verts, bytes(data[offset:offset + size])))
+        offset += size
+
+
+def drop_pieces(data, pieces):
+    """Remove loose pieces from shared meshes. Returns (data, dropped, problems)."""
+    data = bytearray(data)
+    numtex, texindex = struct.unpack_from("<2i", data, 180)
+    numskinref, _, skinindex = struct.unpack_from("<3i", data, 192)
+    textures = [data[texindex + 80 * i: texindex + 80 * i + 64].split(b"\0")[0].decode() for i in range(numtex)]
+    numbodyparts, bodypartindex = struct.unpack_from("<2i", data, 204)
+    models = {}
+    for b in range(numbodyparts):
+        nummodels, _, modelindex = struct.unpack_from("<3i", data, bodypartindex + 76 * b + 64)
+        for m in range(nummodels):
+            o = modelindex + 112 * m
+            models[data[o:o + 64].split(b"\0")[0].decode()] = o
+    dropped, problems = [], []
+    for name, texture, nverts, centre, tris in pieces:
+        if name not in models:
+            problems.append(f"no studio model {name}")
+            continue
+        nummesh, meshindex, numverts, _, vertindex = struct.unpack_from("<5i", data, models[name] + 72)
+        mesh = None
+        for k in range(nummesh):
+            o = meshindex + 20 * k
+            skinref = struct.unpack_from("<i", data, o + 8)[0]
+            tex = struct.unpack_from("<h", data, skinindex + 2 * skinref)[0] if skinref < numskinref else -1
+            if 0 <= tex < numtex and textures[tex] == texture:
+                mesh = o
+        if mesh is None:
+            problems.append(f"{name}: no {texture} mesh")
+            continue
+        numtris, triindex = struct.unpack_from("<2i", data, mesh)
+        cmds = tricmds(data, triindex)
+        parent = {}
+        def root(v):
+            while parent.setdefault(v, v) != v:
+                v = parent[v]
+            return v
+        for _, verts, _ in cmds:
+            for a, b in zip(verts, verts[1:]):
+                parent[root(a)] = root(b)
+        groups = {}
+        for i, (_, verts, _) in enumerate(cmds):
+            groups.setdefault(root(verts[0]), []).append(i)
+        drop = None
+        for members in groups.values():
+            verts = sorted({v for i in members for v in cmds[i][1]})
+            if len(verts) != nverts:
+                continue
+            pos = [struct.unpack_from("<3f", data, vertindex + 12 * v) for v in verts]
+            if all(abs(sum(p[a] for p in pos) / nverts - centre[a]) < 0.05 for a in range(3)):
+                drop = set(members)
+        if drop is None:
+            if numtris != tris:
+                continue  # already dropped
+            problems.append(f"{name}: loose piece not found")
+            continue
+        if numtris != tris:
+            problems.append(f"{name} {texture} mesh has {numtris} triangles, expected {tris}")
+            continue
+        gone = sum(abs(cmds[i][0]) - 2 for i in drop)
+        stream = b"".join(raw for i, (_, _, raw) in enumerate(cmds) if i not in drop) + b"\0\0"
+        data[triindex:triindex + len(stream)] = stream
+        struct.pack_into("<i", data, mesh, numtris - gone)
+        dropped.append(f"{name} ({gone} triangles)")
+    return bytes(data), dropped, problems
 
 
 def patch(data, rules):
@@ -152,3 +239,5 @@ for (games, model), rules in RULES.items():
     apply(games, model, lambda data: patch(data, rules), "sounds already in place", "sound events set for")
 for (games, model), meshes in HIDE.items():
     apply(games, model, lambda data: hide_meshes(data, meshes), "stray meshes already hidden", "hidden mesh")
+for (games, model), pieces in DROP.items():
+    apply(games, model, lambda data: drop_pieces(data, pieces), "loose pieces already dropped", "dropped loose piece")
