@@ -14,12 +14,13 @@
   sound set included: t_m4_boltpull, m3_pump).
 - The shotgun (Counter-Strike's M3, v_shotgun.mdl) has a loose shell mesh on the M3_SHELL bone that the hand carried
   into the loading port in CS. Without the CS hands, its parked position between reloads hangs visibly below the grip
-  (start_reload/reload/pump move it about 12 units away and back). Its mesh is emptied, so the reload shows no shell
-  either: the renderer walks the mesh's triangle commands until a 0 count (the
-  numtris field is only statistics), so the first command becomes that 0 and numtris 0.
+  (start_reload/reload/pump move it about 12 units away and back). The shell mesh moves into its own body part with
+  an empty alternative (SPLIT_MESH), so the client DLL shows it only while the reload carries it to the port (body
+  1 = hidden). (Emptying its mesh, as before, also took it out of the reload.)
 - Opposing Force's Spore Launcher (v_spore_launcher.mdl) has the same loose part: the spore the hand carries into the
-  gun on reload (body part spore_reference, bone Sphere01) hangs below it. Its mesh shares the gun's texture, so the
-  rule names the studio model too.
+  gun on reload (body part spore_reference, bone Sphere01) hangs below it. Emptying its mesh also took it out of the
+  reload, where it rides into the mouth, so its body part gets a second, empty submodel instead (EMPTY_SUBMODEL):
+  the client DLL shows the spore only while reload_load plays (body 1 = hidden, 0 = shown).
 - Opposing Force's Shock Roach (a custom kitbash, v_shock.mdl) has a small loose plate (6 triangles) floating below
   the front of the gun. It shares its mesh with the barrel, so only its triangle commands are dropped: the mesh's
   command stream is rewritten without them (shorter, so it fits in place) and numtris lowered.
@@ -28,7 +29,7 @@ Usage: patch-weapon-models.py [ROOT]   (default ~/Games/lambda1vr-pc; patches va
 Run by install-linux-steamvr.sh on every install. Writes MODEL.orig once, then replaces the model via a new file
 + rename (safe while the game runs). Idempotent. A sequence whose events are neither the expected old ones nor the
 new ones (a changed model) is left alone and reported."""
-import os, struct, sys
+import os, struct, sys, wave
 
 ROOT = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/Games/lambda1vr-pc")
 DE_OLD = ["weapons/de_clipout.wav", "weapons/de_clipin.wav", "weapons/de_sliderelease.wav"]
@@ -49,8 +50,8 @@ RULES = {
     # the model's own pump sound (Lambda1VR ships it), written with a backslash path
     (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): {"draw": (["weapons\\m3_pump.wav"], [(1, "weapons/m3_pump.wav")])},
     (("gearbox",), "v_displacer.mdl"): {
-        # its own spin-up hum: the model is a mechanical energy gun (alienweap_draw sounded organic)
-        "draw": (["../materials/sound/weapons/displancer/draw.wav"], [(1, "weapons/displacer_spin.wav")]),
+        # its own spin-up hum, shortened (DERIVED_SOUNDS): a mechanical energy gun (alienweap_draw sounded organic)
+        "draw": (["../materials/sound/weapons/displancer/draw.wav"], [(1, "weapons/displacer_draw.wav")]),
     },
     (("gearbox",), "v_spore_launcher.mdl"): {"draw1": ([], [(1, "weapons/alienweap_draw.wav")])},
     (("gearbox",), "v_knife.mdl"): {"draw": ([], [(1, "weapons/cbar_draw.wav")])},
@@ -79,13 +80,23 @@ RULES = {
 }
 # (games, model) -> [(texture of the mesh to hide, its triangle count[, studio model it is in])]
 HIDE = {
-    (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): [("SHELL.bmp", 84)],
-    (("gearbox",), "v_spore_launcher.mdl"): [("spore_launcher.BMP", 48, "spore_reference")],
 }
 # (games, model) -> [(studio model name, texture, vertex count, vertex centre in bone space, mesh triangles before)]
 # A piece = triangle commands sharing vertices; it is found by its vertices' count and centre.
 DROP = {
     (("gearbox",), "v_shock.mdl"): [("shock_ref1", "wpn_gauss.bmp", 8, (6.22, -26.80, -11.78), 1123)],
+}
+# game -> {new sound: (source sound, seconds kept, fade-out seconds)}, cut from the game's own sounds (8/16-bit PCM)
+DERIVED_SOUNDS = {
+    "gearbox": {"weapons/displacer_draw.wav": ("weapons/displacer_spin.wav", 0.55, 0.15)},  # the 1.15 s hum was long
+}
+# (games, model) -> [(studio model, texture of the mesh moved into a new body part "shell" + an empty alternative)]
+SPLIT_MESH = {
+    (("valve", "bshift", "gearbox"), "v_shotgun.mdl"): [("PR1", "SHELL.bmp")],
+}
+# (games, model) -> [body part whose studio model gets an empty alternative after it]
+EMPTY_SUBMODEL = {
+    (("gearbox",), "v_spore_launcher.mdl"): ["spore_reference"],
 }
 SEQ_SIZE = 176   # mstudioseqdesc_t
 EVENT_SIZE = 76  # mstudioevent_t: frame, event, type, options[64]
@@ -216,6 +227,92 @@ def drop_pieces(data, pieces):
     return bytes(data), dropped, problems
 
 
+def split_mesh(data, splits):
+    """Move a mesh at either end of a studio model's mesh list into a new body part "shell" (that mesh / empty).
+    Returns (data, split, problems)."""
+    data = bytearray(data)
+    numtex, texindex = struct.unpack_from("<2i", data, 180)
+    numskinref, _, skinindex = struct.unpack_from("<3i", data, 192)
+    textures = [data[texindex + 80 * i: texindex + 80 * i + 64].split(b"\0")[0].decode() for i in range(numtex)]
+    numbodyparts, bodypartindex = struct.unpack_from("<2i", data, 204)
+    done, problems = [], []
+    if any(data[bodypartindex + 76 * b: bodypartindex + 76 * b + 64].split(b"\0")[0] == b"shell" for b in range(numbodyparts)):
+        return bytes(data), done, problems  # split before
+    for name, texture in splits:
+        target = None
+        for b in range(numbodyparts):
+            nummodels, _, modelindex = struct.unpack_from("<3i", data, bodypartindex + 76 * b + 64)
+            for m in range(nummodels):
+                o = modelindex + 112 * m
+                if data[o:o + 64].split(b"\0")[0].decode() == name:
+                    target = o
+        if target is None:
+            problems.append(f"no studio model {name}")
+            continue
+        nummesh, meshindex = struct.unpack_from("<2i", data, target + 72)
+        ks = [k for k in range(nummesh) if textures[struct.unpack_from("<h", data, skinindex + 2 * struct.unpack_from("<i", data, meshindex + 20 * k + 8)[0])[0]] == texture]
+        if len(ks) != 1 or ks[0] not in (0, nummesh - 1) or nummesh < 2:
+            problems.append(f"{name}: {texture} is not one mesh at an end of {nummesh}")
+            continue
+        k = ks[0]
+        shell = bytearray(data[target:target + 112])
+        shell[0:64] = b"shell".ljust(64, b"\0")
+        struct.pack_into("<2i", shell, 72, 1, meshindex + 20 * k)
+        struct.pack_into("<2i", data, target + 72, nummesh - 1, meshindex + ( 20 if k == 0 else 0 ))
+        data += b"\0" * (-len(data) % 4)
+        models = len(data)
+        empty = bytearray(112)
+        empty[0:5] = b"empty"
+        data += shell + empty
+        base = 1
+        for b in range(numbodyparts):
+            base *= struct.unpack_from("<i", data, bodypartindex + 76 * b + 64)[0]
+        parts = len(data)
+        data += data[bodypartindex: bodypartindex + 76 * numbodyparts]
+        part = bytearray(76)
+        part[0:5] = b"shell"
+        struct.pack_into("<3i", part, 64, 2, base, models)
+        data += part
+        numbodyparts += 1
+        bodypartindex = parts
+        struct.pack_into("<2i", data, 204, numbodyparts, bodypartindex)
+        done.append(f"{name} {texture}")
+    struct.pack_into("<i", data, 72, len(data))  # studiohdr_t.length
+    return bytes(data), done, problems
+
+
+def add_empty_submodel(data, parts):
+    """Give a one-model body part an empty second model. Returns (data, added, problems)."""
+    data = bytearray(data)
+    numbodyparts, bodypartindex = struct.unpack_from("<2i", data, 204)
+    added, problems = [], []
+    for part in parts:
+        found = False
+        for b in range(numbodyparts):
+            o = bodypartindex + 76 * b
+            nummodels, base, modelindex = struct.unpack_from("<3i", data, o + 64)
+            first = data[modelindex: modelindex + 64].split(b"\0")[0].decode()
+            if first != part:
+                continue
+            found = True
+            if nummodels == 2 and data[modelindex + 112: modelindex + 112 + 64].split(b"\0")[0] == b"empty":
+                break  # done before
+            if nummodels != 1:
+                problems.append(f"{part} has {nummodels} models, expected 1")
+                break
+            data += b"\0" * (-len(data) % 4)
+            index = len(data)
+            empty = bytearray(112)
+            empty[0:5] = b"empty"
+            data += data[modelindex: modelindex + 112] + empty  # the old model keeps its (absolute) data offsets
+            struct.pack_into("<3i", data, o + 64, 2, base, index)
+            added.append(part)
+        if not found:
+            problems.append(f"no body part {part}")
+    struct.pack_into("<i", data, 72, len(data))  # studiohdr_t.length
+    return bytes(data), added, problems
+
+
 def patch(data, rules):
     """Write each changed sequence's new event list at the end of the file. Returns (data, changed, problems)."""
     data = bytearray(data)
@@ -268,9 +365,46 @@ def apply(games, model, fix, done_text, changed_text):
         print(f"  {name}: {changed_text} {', '.join(changed)} (original kept as .orig)")
 
 
+def derive_sounds():
+    for game, sounds in DERIVED_SOUNDS.items():
+        for name, (source, keep, fade) in sounds.items():
+            out = os.path.join(ROOT, game, "sound", name)
+            src = os.path.join(ROOT, game, "sound", source)
+            if os.path.exists(out):
+                print(f"  {game}/sound/{name}: already made")
+                continue
+            if not os.path.isfile(src):
+                print(f"  {game}/sound/{source}: missing - {name} not made")
+                continue
+            with wave.open(src, "rb") as w:
+                params = w.getparams()
+                frames = bytearray(w.readframes(min(w.getnframes(), int(keep * w.getframerate()))))
+            width = params.sampwidth * params.nchannels
+            count = len(frames) // width
+            fade_frames = min(count, int(fade * params.framerate))
+            for i in range(count - fade_frames, count):
+                gain = ( count - i ) / fade_frames
+                for c in range(params.nchannels):
+                    o = i * width + c * params.sampwidth
+                    if params.sampwidth == 1:  # unsigned, silence = 128
+                        frames[o] = int(128 + ( frames[o] - 128 ) * gain)
+                    else:
+                        struct.pack_into("<h", frames, o, int(struct.unpack_from("<h", frames, o)[0] * gain))
+            with wave.open(out + ".new", "wb") as w:
+                w.setparams(params)
+                w.writeframes(bytes(frames))
+            os.replace(out + ".new", out)
+            print(f"  {game}/sound/{name}: made from {source} ({count / params.framerate:.2f} s)")
+
+
+derive_sounds()
 for (games, model), rules in RULES.items():
     apply(games, model, lambda data: patch(data, rules), "sounds already in place", "sound events set for")
 for (games, model), meshes in HIDE.items():
     apply(games, model, lambda data: hide_meshes(data, meshes), "stray meshes already hidden", "hidden mesh")
+for (games, model), splits in SPLIT_MESH.items():
+    apply(games, model, lambda data: split_mesh(data, splits), "meshes already split", "split into its own body part:")
+for (games, model), parts in EMPTY_SUBMODEL.items():
+    apply(games, model, lambda data: add_empty_submodel(data, parts), "empty submodels already in place", "empty submodel for")
 for (games, model), pieces in DROP.items():
     apply(games, model, lambda data: drop_pieces(data, pieces), "loose pieces already dropped", "dropped loose piece")
